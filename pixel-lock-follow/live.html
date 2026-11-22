@@ -11,7 +11,7 @@
 <div class="workspace">
 <section aria-label="Live camera">
   <div class="monitor">
-    <div class="monitorbar"><span>Pan-tilt camera</span><span>640 × 360</span></div>
+    <div class="monitorbar"><span>Pan-tilt camera</span><span><span id="preview-rate" title="Frames drawn by this browser"></span>640 × 360</span></div>
     <canvas id="live-view" width="640" height="360" aria-label="Camera view with central selection crosshair"></canvas>
     <div class="transport"><button id="connect">Connect camera</button><output id="pose"></output></div>
   </div>
@@ -21,6 +21,8 @@
   <label for="size">Selection size</label>
   <select id="size"><option value="24">24 × 24 px</option><option value="40" selected>40 × 40 px</option><option value="64">64 × 64 px</option></select>
   <button id="lock" class="primary" aria-pressed="false" disabled>Lock-follow</button>
+  <label for="response">Mount response</label>
+  <select id="response"><option value="fast" selected>Fast catch-up</option><option value="standard">Standard</option></select>
   <div class="steering"><div><h2>Manual steering</h2><p>Hold an arrow to point the crosshair at your object.</p></div>
   <div class="pad" aria-label="Pan and tilt the camera">
     <button data-key="ArrowUp" aria-label="Tilt up">↑</button><button data-key="ArrowLeft" aria-label="Pan left">←</button><button data-key="ArrowDown" aria-label="Tilt down">↓</button><button data-key="ArrowRight" aria-label="Pan right">→</button>

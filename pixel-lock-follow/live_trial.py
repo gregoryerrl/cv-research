@@ -1,4 +1,5 @@
 """Pixel tracking on a fixed-size live camera image and a two-axis camera stand."""
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 import sys
@@ -32,13 +33,14 @@ class PiRig:
         self.rotated = follow_me.ROTATION_FLAG.is_file()
         self.camera_image = follow_me.camera_image
         self.limits = np.array([follow_me.PAN_RANGE, follow_me.TILT_RANGE]).T
+        self.catchup_speed = follow_me.MAX_SPEED
         self.manual_limits = (follow_me.MOUNT_MIN_US, 19999)
         self.camera = Picamera2()
         self.board = None
         try:
             config = self.camera.create_video_configuration(
                 main={"size": SIZE, "format": "RGB888"}, controls={"FrameRate": FPS},
-                buffer_count=3, queue=False)
+                buffer_count=3, queue=True)
             self.camera.configure(config)
             self.camera.start()
             self.board = follow_me.RobustPCA()
@@ -55,6 +57,9 @@ class PiRig:
         request = self.camera.wait(self.camera.capture_request(wait=False), timeout=2)
         try:
             stamp = request.get_metadata()["SensorTimestamp"] / 1e9
+            # libcamera timestamps use CLOCK_BOOTTIME. Servo history and freshness
+            # checks use monotonic time, which differs after a system suspend.
+            stamp += time.monotonic() - time.clock_gettime(time.CLOCK_BOOTTIME)
             image = self.camera_image(request, "main", self.rotated)
             return image, stamp, np.array(self.mount.pose_at(stamp))
         finally:
@@ -89,9 +94,12 @@ class LiveTrial:
         self.gains = np.array(gains, dtype=float)
         self.tracker = PixelLock()
         self.size = 40
-        self.previous = None
         self.frame = self.capture(0)
-        self._jpeg = None
+        self.history = deque([self.frame], maxlen=int(FPS * MAX_GAP) + 3)
+        self.match_ms = None
+        self.moved = False
+        self.profile = "fast"
+        self.rate_capped = self.slew_us_s = None
 
     def capture(self, index):
         image, stamp, pose = self.rig.read()
@@ -102,33 +110,45 @@ class LiveTrial:
     def lock(self, index, size):
         if size not in PATCH_SIZES:
             raise ValueError("Choose a listed patch size.")
-        frame = self.frame if index == self.frame.index else self.previous
-        if frame is None or frame.index != index or time.monotonic() - frame.stamp > MAX_GAP:
+        frame = next((f for f in reversed(self.history) if f.index == index), None)
+        if frame is None or time.monotonic() - frame.stamp > MAX_GAP:
             raise ValueError("That live frame has expired. Try Lock-follow on the current frame.")
         self.size = size
-        self.tracker.start(frame.image, frame.origin, frame.origin + CENTER, size, frame.stamp)
-        if frame is not self.frame:
-            self.match()
+        if self.tracker.start(frame.image, frame.origin, frame.origin + CENTER, size, frame.stamp):
+            # The laptop may be several frames behind. Replay the intervening pixels
+            # once without issuing historical motor commands.
+            for newer in self.history:
+                if newer.index > index:
+                    self.match(newer)
 
-    def match(self):
-        f = self.frame
-        return self.tracker.update(f.image, f.origin, f.origin + CENTER, f.stamp)
+    def match(self, frame):
+        return self.tracker.update(frame.image, frame.origin, frame.origin + CENTER, frame.stamp)
 
     def step(self, index, direction):
         if index != self.frame.index:
             return  # A retry cannot command the mount twice.
-        frame = self.capture(index + 1)
+        self.advance(self.capture(index + 1), direction)
+
+    def advance(self, frame, direction, *, authorized=True):
+        self.match_ms, self.moved = None, False
+        self.rate_capped = self.slew_us_s = None
         dt = frame.stamp - self.frame.stamp
         if dt <= 0:
             return
-        self.previous, self.frame = self.frame, frame
-        self._jpeg = None
+        self.frame = frame
         if dt > MAX_GAP:
+            self.history.clear()
+        self.history.append(frame)
+        if dt > MAX_GAP or not authorized:
             if self.tracker.state not in ("Manual", "Lost"):
                 self.tracker = PixelLock()
                 self.tracker.message = "Live video was interrupted. Select the object again."
             return
-        point = self.match()
+        point = None
+        if self.tracker.state not in ("Manual", "Lost"):
+            started = time.perf_counter()
+            point = self.match(frame)
+            self.match_ms = (time.perf_counter() - started) * 1000
         position = self.rig.position
         dt = min(dt, 0.1)
         if any(direction):
@@ -142,10 +162,22 @@ class LiveTrial:
             desired = np.where(np.abs(error) > DEADBAND, frame.pose - error / self.gains, position)
             low, high = self.rig.limits
             desired = np.clip(desired, np.minimum(low, position), np.maximum(high, position))
-            target = position + np.clip(desired - position, -FOLLOW_SPEED * dt, FOLLOW_SPEED * dt)
+            delta = desired - position
+            rate = FOLLOW_SPEED
+            if self.profile == "fast" and self.tracker.trusted_frames >= 2:
+                # A large pending PWM correction can use this stand's Follow Me
+                # slew limit. Near the requested pulse keep the original fine motion.
+                blend = np.clip((np.abs(delta) - 40) / 60, 0, 1)
+                rate = FOLLOW_SPEED + blend * (self.rig.catchup_speed - FOLLOW_SPEED)
+            self.rate_capped = bool(np.any(np.abs(delta) > rate * dt + 0.5))
+            target = position + np.clip(delta, -rate * dt, rate * dt)
+            self.slew_us_s = float(np.max(np.abs(np.rint(target) - position)) / dt)
         else:
             return
-        self.rig.move(np.rint(target))
+        target = np.rint(target)
+        if np.any(target != position):
+            self.rig.move(target)
+            self.moved = True
 
     def state(self):
         tracker = self.tracker
@@ -154,12 +186,11 @@ class LiveTrial:
             point = (tracker.point - self.frame.origin).tolist()
         return dict(frame=self.frame.index, mode=tracker.state, message=tracker.message,
                     progress=round(tracker.progress, 2), size=self.size, point=point,
-                    pose=self.rig.position.tolist(), rotated=self.rig.rotated)
+                    pose=self.rig.position.tolist(), rotated=self.rig.rotated, profile=self.profile)
 
-    def jpeg(self):
-        if self._jpeg is None:
-            ok, data = cv2.imencode(".jpg", self.frame.image, [cv2.IMWRITE_JPEG_QUALITY, 83])
-            if not ok:
-                raise RuntimeError("Could not encode the camera frame.")
-            self._jpeg = data.tobytes()
-        return self._jpeg
+    def jpeg(self, frame=None):
+        image = (self.frame if frame is None else frame).image
+        ok, data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 78])
+        if not ok:
+            raise RuntimeError("Could not encode the camera frame.")
+        return data.tobytes()

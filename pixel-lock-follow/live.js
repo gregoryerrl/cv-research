@@ -5,6 +5,7 @@ const canvas = el('live-view'), ctx = canvas.getContext('2d');
 const directions = {ArrowUp:[0,-1], ArrowDown:[0,1], ArrowLeft:[-1,0], ArrowRight:[1,0]};
 let token = null, state = null, bitmap = null, generation = 0, timer;
 let held = null, tap = null, pending = null, controlBusy = false;
+let display = null, lastDraw = 0, rateStart = 0, rateFrames = 0;
 
 function status(mode, message) {
   el('mode').textContent = el('mode').dataset.mode = mode;
@@ -47,24 +48,40 @@ function release(id) {
 function disconnect(message='Camera released.') {
   generation++; clearTimeout(timer); release(token);
   token=state=pending=held=tap=null; controlBusy=false;
+  display=null; lastDraw=rateStart=rateFrames=0; el('preview-rate').textContent='';
   bitmap?.close(); bitmap=null; ctx.clearRect(0,0,canvas.width,canvas.height);
   el('connect').disabled=false; el('connect').textContent='Connect camera';
   el('lock').disabled=true; el('lock').textContent='Lock-follow'; el('lock').setAttribute('aria-pressed','false');
   el('size').disabled=false; el('pose').textContent=''; status('Offline',message);
 }
+function recordDisplay(frame, start, received) {
+  if (display?.frame===frame) return;
+  const drawn=performance.now();
+  display={frame,interval:lastDraw ? drawn-lastDraw : 0,fetch:received-start,draw:drawn-received};
+  lastDraw=drawn;
+  if (!rateStart) {rateStart=drawn; return;}
+  rateFrames++;
+  if (drawn-rateStart<1000) return;
+  el('preview-rate').textContent=(1000*rateFrames/(drawn-rateStart)).toFixed(1)+' fps · ';
+  rateFrames=0; rateStart=drawn;
+}
 async function update(epoch, command) {
   try {
+    const start=performance.now();
     const response=await fetch('/live/trial',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({id:token,...command}),signal:AbortSignal.timeout(5500)});
+      body:JSON.stringify({id:token,...command,display}),signal:AbortSignal.timeout(5500)});
     if (!response.ok) throw Object.assign(new Error((await response.json()).error),{status:response.status});
     const next=JSON.parse(response.headers.get('X-Trial'));
     if (epoch!==generation) {if (command.action==='open') release(next.id); return;}
     token=next.id;
-    const img=await createImageBitmap(await response.blob());
+    const blob=await response.blob();
+    const received=performance.now();
+    const img=await createImageBitmap(blob);
     if (epoch!==generation) {img.close();return;}
     bitmap?.close(); bitmap=img; state=next;
     if (['lock','unlock'].includes(command.action)) controlBusy=false;
     render();
+    recordDisplay(next.frame,start,received);
   } catch(error) {
     if (epoch!==generation) return;
     if (error.status===400 && command.action==='lock') {
@@ -80,7 +97,7 @@ function tick(epoch) {
   let command=pending; pending=null;
   if (!command) {
     const key=held || tap; tap=null;
-    command={action:'step',frame:state.frame,direction:directions[key] || [0,0]};
+    command={action:'step',frame:state.frame,direction:directions[key] || [0,0],profile:el('response').value};
   }
   update(epoch,command);
 }
