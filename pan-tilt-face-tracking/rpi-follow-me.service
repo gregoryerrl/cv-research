@@ -1,0 +1,6 @@
+[Unit]
+Description=Pan-tilt face tracking
+
+[Service]
+WorkingDirectory=%h/cv-research/pan-tilt-face-tracking
+ExecStart=/usr/bin/python3 -u follow_me.py --no-follow
