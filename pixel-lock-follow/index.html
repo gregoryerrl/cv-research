@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pixel lock-follow · CV research</title><link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header><a href="https://github.com/gregoryerrl/cv-research">CV research</a><span>Recorded video lab</span></header>
+<main>
+<h1>Pixel lock-follow</h1>
+<div class="workspace">
+<section aria-label="Virtual camera">
+<div class="monitor">
+<div class="monitorbar"><span>Virtual camera</span><span>384 × 216</span></div>
+<canvas id="view" width="768" height="432" aria-label="Virtual camera. Click an object to center the crosshair."></canvas>
+<div class="transport">
+<button id="play" disabled>Play</button><button id="replay">Replay</button>
+<progress id="timeline" value="0" max="1" aria-label="Video position"></progress>
+<output id="time">0.0 s</output>
+</div>
+</div>
+<div class="feedback"><strong id="mode" role="status">Loading</strong><p id="message" aria-live="polite">Opening the first frame…</p></div>
+</section>
+<aside>
+<label for="clip">Video source</label>
+<select id="clip"><option value="duck">Walking duck · Yvoire</option><option value="puck">Crossing puck · Occlusion test</option></select>
+<canvas id="overview" width="384" height="216" aria-label="Full recording. Click to position the virtual camera."></canvas>
+<p class="caption" id="credit"><a href="https://commons.wikimedia.org/wiki/File:Duck_walking_in_Yvoire.webm">Clément Bucco-Lechat</a> · <a href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA 3.0</a></p>
+<label for="size">Selection size</label>
+<select id="size"><option value="24">24 × 24 px</option><option value="40" selected>40 × 40 px</option><option value="64">64 × 64 px</option></select>
+<button class="primary" id="lock" disabled>Lock-follow</button>
+<div class="steering"><div><h2>Manual steering</h2><p>Use the arrows or click the video.</p></div>
+<div class="pad" aria-label="Pan the virtual camera">
+<button data-key="ArrowUp" aria-label="Pan up">↑</button><button data-key="ArrowLeft" aria-label="Pan left">←</button><button data-key="ArrowDown" aria-label="Pan down">↓</button><button data-key="ArrowRight" aria-label="Pan right">→</button>
+</div></div>
+</aside></div></main>
+</body></html>
