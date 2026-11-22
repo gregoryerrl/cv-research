@@ -23,6 +23,7 @@ input,select{width:100%;background:#11141a;border:1px solid var(--line)}
 .pad{display:grid;grid-template-columns:repeat(3,56px);grid-template-rows:repeat(3,56px);gap:6px;justify-content:center;margin:4px 0 12px}
 .pad button{font-size:20px;padding:0;touch-action:none}
 .switch{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
+.view-option{display:inline-flex;margin:12px 0 0}
 .tog{width:52px;height:30px;border-radius:99px;background:var(--btn);position:relative;flex:none;padding:0}
 .tog::after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:left .15s}
 .tog.on{background:var(--ok)}.tog.on::after{left:25px}
@@ -41,6 +42,9 @@ input,select{width:100%;background:#11141a;border:1px solid var(--line)}
 <body><main>
 <section>
   <div class="video"><img id="cam" alt="Live camera view"><span id="badge" class="badge">connecting…</span></div>
+  <div class="switch view-option"><label id="rotation-label" for="rotate180">Rotate camera 180°</label>
+    <button id="rotate180" class="tog" role="switch" aria-checked="false" aria-labelledby="rotation-label" disabled></button></div>
+  <span id="rotation-error" role="status"></span>
   <div class="stats"><span>FPS <b id="fps">–</b></span><span>Faces <b id="nf">–</b></span>
     <span>Match <b id="score">–</b></span><span>Lock error <b id="err">–</b> px</span><span>Proc <b id="proc">–</b> ms</span><span>Latency <b id="lat">–</b> ms</span><span>Pan control <b id="pv">–</b></span><span>Tilt control <b id="tv">–</b></span></div>
   <div class="msg" id="msg"></div>
@@ -87,6 +91,17 @@ const api=b=>fetch('/api/cmd',{method:'POST',headers:{'Content-Type':'applicatio
 const cam=$('cam');let wd;
 function next(){clearTimeout(wd);wd=setTimeout(next,2000);cam.src='/frame.jpg?'+Date.now();}
 cam.onload=()=>setTimeout(next,30);cam.onerror=()=>setTimeout(next,500);next();
+
+let savingRotation=false;
+const rotation=$('rotate180');
+rotation.onclick=async()=>{
+  if(savingRotation || typeof S.rotate_180!=='boolean') return;
+  savingRotation=true;rotation.disabled=true;releaseArrow();
+  $('rotation-error').textContent='';
+  try{await api({action:'rotate_180',on:!S.rotate_180});}
+  catch{$('rotation-error').textContent='Could not confirm camera rotation.';}
+  finally{savingRotation=false;rotation.disabled=typeof S.rotate_180!=='boolean';}
+};
 
 // --- manual control
 // Smallest and largest whole-microsecond commands within one 50 Hz PWM frame.
@@ -187,6 +202,9 @@ function renderFaces(list){
 // --- status
 const COL={tracking:'var(--ok)',searching:'var(--acc)','lost (holding)':'var(--warn)',registering:'var(--warn)',manual:'var(--mut)'};
 function poll(){return fetch('/api/status').then(r=>r.json()).then(s=>{S=s;
+  rotation.classList.toggle('on',s.rotate_180===true);
+  rotation.setAttribute('aria-checked',String(s.rotate_180===true));
+  rotation.disabled=savingRotation||typeof s.rotate_180!=='boolean';
   const label=s.state==='tracking'?`tracking ${s.target}`:s.state==='searching'?`searching for ${s.target}…`:s.state;
   $('badge').textContent=label;$('badge').style.background=COL[s.state]||'var(--mut)';
   $('fps').textContent=s.fps;$('nf').textContent=s.faces_in_view;$('score').textContent=s.score==null?'–':s.score.toFixed(2);

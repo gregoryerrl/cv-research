@@ -31,6 +31,8 @@ The control page listens on the Pi's loopback interface by default. For direct a
 
 Use `/usr/bin/python3 follow_me.py --help` to inspect its options. Starting the application initializes the actuators, even in manual mode. Stop the standalone preview before using the pan/tilt application; both use the camera and port 8000 by default. A trace export creates a new private temporary CSV and reports its path in the UI.
 
+For an upside-down mount, turn on **Rotate camera 180°** below the live image. Both the preview and face recognition use the upright image, with labels drawn after rotation. The switch applies live for all viewers. Each Pi remembers its setting in `~/.config/cv-research/pan-tilt-face-tracking/rotate-180`. A fresh installation starts with rotation off.
+
 ## Recheck the mount after power-off
 
 These tilt commands were observed on Stryka with pan at 1500 µs, before the unpowered mount was moved by hand. Their repeatability after power loss is unverified.

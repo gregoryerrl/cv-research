@@ -1,14 +1,37 @@
 import http.client
 import importlib
 import json
+from pathlib import Path
+import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, call, patch
 
+import numpy as np
 import follow_me
 
 
 class TemplateTests(unittest.TestCase):
+    def test_upside_down_mount_corrects_detection_and_recognition_images(self):
+        scene = np.arange(6 * 10 * 3, dtype=np.uint8).reshape(6, 10, 3)
+        upright = {"main": scene, "lores": scene[::2, ::2]}
+        camera = Mock()
+        camera.make_array.side_effect = lambda stream: upright[stream][::-1, ::-1].copy()
+        for stream, expected in upright.items():
+            with self.subTest(stream=stream):
+                np.testing.assert_array_equal(follow_me.camera_image(camera, stream, False),
+                                              expected[::-1, ::-1])
+                np.testing.assert_array_equal(follow_me.camera_image(camera, stream, True), expected)
+
+    def test_rotation_setting_persists_per_device(self):
+        with tempfile.TemporaryDirectory() as directory:
+            flag = Path(directory) / "device" / "rotate-180"
+            with patch.object(follow_me, "ROTATION_FLAG", flag):
+                self.assertFalse(flag.is_file())
+                for enabled in (False, True, True, False, False):
+                    follow_me.save_mount_rotation(enabled)
+                    self.assertEqual(flag.is_file(), enabled)
+
     def test_manual_commands_reach_driver_outside_automatic_travel(self):
         from servo_test import LED0_ON_L, PAN_CH, TILT_CH, pulse_ticks
 
@@ -67,7 +90,9 @@ class TemplateTests(unittest.TestCase):
                 conn.request("GET", "/", headers={"Host": "localhost:8000"})
                 response = conn.getresponse()
                 self.assertEqual(response.status, 200)
-                self.assertIn(b"/api/cmd", response.read())
+                page = response.read()
+                self.assertIn(b"/api/cmd", page)
+                self.assertIn(b'role="switch"', page)
                 conn.close()
                 for origin, expected in (("http://localhost:8000", 200),
                                          ("http://unrelated.invalid", 403)):
@@ -76,6 +101,15 @@ class TemplateTests(unittest.TestCase):
                         conn.request("POST", "/api/cmd", json.dumps({"action": "enroll_cancel"}),
                                      {"Host": "localhost:8000", "Content-Type": "application/json",
                                       "Origin": origin})
+                        self.assertEqual(conn.getresponse().status, expected)
+                        self.assertEqual(commands.put.called, expected == 200)
+                    conn.close()
+                for enabled, expected in ((True, 200), (False, 200), ("false", 400), (1, 400), (None, 400)):
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                    with patch.object(follow_me, "cmds") as commands:
+                        commands.put.side_effect = lambda cmd: cmd["reply"].put(None)
+                        conn.request("POST", "/api/cmd", json.dumps({"action": "rotate_180", "on": enabled}),
+                                     {"Content-Type": "application/json"})
                         self.assertEqual(conn.getresponse().status, expected)
                         self.assertEqual(commands.put.called, expected == 200)
                     conn.close()

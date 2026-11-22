@@ -19,6 +19,7 @@
 import argparse, ipaddress, json, os, queue, shutil, signal, socketserver, tempfile, threading, time
 from collections import deque
 from http import server
+from pathlib import Path
 import cv2, numpy as np
 import face_id as F
 from servo_test import PCA9685, pulse_ticks
@@ -26,6 +27,8 @@ from pantilt_search import SEARCH_DET_HZ, SearchSweep, exit_hint, recent_view_hi
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 UI_FILE = os.path.join(HERE, "follow_me_ui.html")
+DEVICE_CONFIG = Path.home() / ".config" / "cv-research" / "pan-tilt-face-tracking"
+ROTATION_FLAG = DEVICE_CONFIG / "rotate-180"
 MOUNT_MIN_US = 400
 
 W, H = 1280, 720                      # main (recognition) resolution
@@ -237,6 +240,23 @@ def iou(a, b):
     return inter / (aw * ah + bw * bh - inter + 1e-6)
 
 
+def save_mount_rotation(enabled):
+    # Presence of this device-local file is the setting. Creation and removal are atomic.
+    if enabled:
+        ROTATION_FLAG.parent.mkdir(parents=True, exist_ok=True)
+        ROTATION_FLAG.touch(mode=0o600)
+    else:
+        ROTATION_FLAG.unlink(missing_ok=True)
+
+
+def camera_image(request, stream, rotate_180):
+    image = request.make_array(stream)
+    if rotate_180:
+        # Picamera2 returns a writable copy. Correct the mount before detection or overlays.
+        cv2.flip(image, -1, dst=image)
+    return image
+
+
 def open_cam():
     from picamera2 import Picamera2
     cam = Picamera2()
@@ -296,6 +316,7 @@ def encoder():
             continue
         with shared_lock:
             img, labels, seq, hud = shared["img"], shared["labels"], shared["seq"], shared.get("hud")
+            rotated = shared.get("rotate_180", False)
         if img is None or seq == seen:
             continue
         seen = seq
@@ -310,7 +331,7 @@ def encoder():
         cv2.drawMarker(img, (LW // 2, LH // 2), (255, 255, 0), cv2.MARKER_CROSS, 18, 1)
         ok, j = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 75])
         with jpg_cond:
-            latest_jpg = j.tobytes(); jpg_cond.notify_all()
+            latest_jpg = (rotated, j.tobytes()); jpg_cond.notify_all()
 
 
 class Handler(server.BaseHTTPRequestHandler):
@@ -339,7 +360,9 @@ class Handler(server.BaseHTTPRequestHandler):
         if self.path.startswith("/frame.jpg"):
             last_view = time.monotonic()
             with jpg_cond:
-                j = latest_jpg or (jpg_cond.wait(2) and latest_jpg)
+                ready = jpg_cond.wait_for(lambda: latest_jpg is not None and
+                                          latest_jpg[0] == status.get("rotate_180", False), timeout=2)
+                j = latest_jpg[1] if ready else None
             return self._send(j, "image/jpeg") if j else self.send_error(503)
         if self.path.startswith("/crop/"):
             name = self.path[6:].split("?")[0]
@@ -368,11 +391,18 @@ class Handler(server.BaseHTTPRequestHandler):
             return self._send(b'{"ok":false,"error":"bad json"}', "application/json", 400)
         if body["action"] == "record_position":
             return self._send(b'{"error":"Refresh the page to use tilt calibration."}', "application/json", 410)
-        if body["action"] in ("calibrate", "calibrate_tilt"):
-            reply = threading.Event()
-            cmds.put({"action": body["action"], "reply": reply})
-            if not reply.wait(timeout=5):
-                return self._send(b'{"error":"Calibration unconfirmed."}', "application/json", 503)
+        if body["action"] in ("calibrate", "calibrate_tilt", "rotate_180"):
+            rotating = body["action"] == "rotate_180"
+            if rotating and type(body.get("on")) is not bool:
+                return self._send(b'{"error":"Expected a boolean rotation setting."}', "application/json", 400)
+            reply = queue.Queue(maxsize=1)
+            cmds.put({**body, "reply": reply})
+            try:
+                error = reply.get(timeout=5)
+            except queue.Empty:
+                error = "Camera rotation unconfirmed." if rotating else "Calibration unconfirmed."
+            if error:
+                return self._send(json.dumps({"error": error}).encode(), "application/json", 503)
             return self._send(b'{"ok":true}', "application/json")
         cmds.put(body)
         self._send(b'{"ok":true}', "application/json")
@@ -401,13 +431,15 @@ def main():
     stop_evt = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop_evt.set())
     db = F.load_db()
+    rotate_180 = ROTATION_FLAG.is_file()
+    status["rotate_180"] = rotate_180
     target_name = a.target if a.target in db else next(iter(sorted(db)), None)
     follow = not a.no_follow and target_name is not None
     primary = Server((a.bind if a.bind is not None else "127.0.0.1", a.port), Handler)
     listeners = [primary]
     if a.bind is None:
         # Device-local opt-in; the SSH listener also works off the configured LAN.
-        config = os.path.expanduser("~/.config/cv-research/pan-tilt-face-tracking/lan-address")
+        config = DEVICE_CONFIG / "lan-address"
         try:
             with open(config, encoding="ascii") as f:
                 address = ipaddress.IPv4Address(f.read().strip())
@@ -450,13 +482,13 @@ def main():
     def lores_img():
         nonlocal lo
         if lo is None:
-            lo = req.make_array("lores")
+            lo = camera_image(req, "lores", rotate_180)
         return lo
 
     def main_img():
         """Full-res frame, copied out of the camera buffer only when something needs it."""
         if main_cache[0] is None:
-            main_cache[0] = req.make_array("main")
+            main_cache[0] = camera_image(req, "main", rotate_180)
         return main_cache[0]
 
     try:
@@ -504,7 +536,25 @@ def main():
                     axes = "Pan and tilt" if act == "calibrate" else "Tilt"
                     msg = f"{axes} reference set to {MOUNT_MIN_US} µs."
                     status.update(pan_control=sv.pan_control, tilt_control=sv.tilt_control, follow=False, msg=msg)
-                    c["reply"].set()
+                    c["reply"].put(None)
+                elif act == "rotate_180":
+                    if c["on"] != rotate_180:
+                        try:
+                            save_mount_rotation(c["on"])
+                        except OSError as exc:
+                            print(f"Camera rotation save failed: {exc}", flush=True)
+                            c["reply"].put("Could not save camera rotation.")
+                            continue
+                        rotate_180 = c["on"]
+                        # Old boxes, bearings and predictions belong to the previous image.
+                        # Track IDs keep increasing, so pending recognition results are ignored.
+                        tracks.clear()
+                        lock_id, filt.x = None, None
+                        search_hint, recent_view = None, None
+                        last_seen, last_full, err_px = t0, 0.0, 0.0
+                        sweep.reset()
+                        status["rotate_180"] = rotate_180
+                    c["reply"].put(None)
                 elif act == "home":
                     follow = False
                     try:
@@ -798,7 +848,7 @@ def main():
                         hud = (int(hx), int(hy))
                 preview = lores_img()
                 with shared_lock:
-                    shared.update(img=preview, labels=labels, hud=hud); shared["seq"] += 1
+                    shared.update(img=preview, labels=labels, hud=hud, rotate_180=rotate_180); shared["seq"] += 1
     except KeyboardInterrupt:
         pass
     finally:
