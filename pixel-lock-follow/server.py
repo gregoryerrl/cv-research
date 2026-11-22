@@ -3,6 +3,8 @@ import argparse
 import json
 import math
 import secrets
+import signal
+import sys
 import threading
 import time
 from pathlib import Path
@@ -47,7 +49,10 @@ def stylesheet():
 @app.get("/clips")
 def clip_names():
     titles = {"duck":"Walking duck · Yvoire", "puck":"Crossing puck · Occlusion test"}
-    return jsonify([{"id":key, "title":titles.get(key,path.stem)} for key,path in CLIPS.items()])
+    response = jsonify([{"id":key, "title":titles.get(key,path.stem)} for key,path in CLIPS.items()])
+    if "live" in app.blueprints:
+        response.headers["X-Live-Camera"] = "1"
+    return response
 
 
 @app.post("/trial")
@@ -121,6 +126,11 @@ if __name__ == "__main__":
     parser.add_argument("--bind",default="127.0.0.1")
     parser.add_argument("--port",type=int,default=8001)
     parser.add_argument("--video", type=Path, help="Offer an additional local recording in the clip selector")
+    parser.add_argument("--camera", action="store_true", help="Offer the physical camera and mount at /live")
+    parser.add_argument("--camera-gains", type=float, nargs=2, default=(1.0, 1.05), metavar=("PAN", "TILT"),
+                        help="Signed scene motion in 640×360 pixels per positive servo microsecond")
+    parser.add_argument("--start-pose", type=int, nargs=2, default=(1500, 1500), metavar=("PAN", "TILT"),
+                        help="Initial pan and tilt pulses in microseconds when opening the live camera")
     args = parser.parse_args()
     if args.video:
         path = args.video.expanduser().resolve()
@@ -130,4 +140,18 @@ if __name__ == "__main__":
     cv2.setNumThreads(2)
     import logging
     logging.getLogger("werkzeug").setLevel(logging.ERROR)  # avoid a journal entry per video frame
-    app.run(host=args.bind,port=args.port,threaded=True,debug=False,use_reloader=False)
+    camera = None
+    if args.camera:
+        from live_server import LiveCamera, live_routes
+        if any(not math.isfinite(gain) or gain == 0 for gain in args.camera_gains):
+            parser.error("--camera-gains requires two finite, nonzero values")
+        if not (400 <= args.start_pose[0] <= 2000 and 400 <= args.start_pose[1] <= 1800):
+            parser.error("--start-pose must be within the mount's automatic travel")
+        camera = LiveCamera(args.camera_gains, args.start_pose)
+        app.register_blueprint(live_routes(camera))
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        app.run(host=args.bind,port=args.port,threaded=True,debug=False,use_reloader=False)
+    finally:
+        if camera is not None:
+            camera.shutdown()

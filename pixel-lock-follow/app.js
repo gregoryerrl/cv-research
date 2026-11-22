@@ -166,7 +166,9 @@ addEventListener('pagehide',()=>{
 });
 async function init() {
   try {
-    const clips = await (await fetch('/clips')).json();
+    const response = await fetch('/clips');
+    el('live-link').hidden = response.headers.get('X-Live-Camera') !== '1';
+    const clips = await response.json();
     el('clip').replaceChildren(...clips.map(c=>new Option(c.title,c.id)));
   } finally {
     replay();

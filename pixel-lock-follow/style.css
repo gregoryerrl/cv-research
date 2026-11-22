@@ -9,6 +9,8 @@ h1 {font-size:clamp(2rem,5vw,4.5rem);line-height:1.04;letter-spacing:-.055em;mar
 .monitor {background:#14201b;color:#e4ebe6;border-radius:12px;overflow:hidden}
 .monitorbar,.transport {display:flex;align-items:center;gap:10px;padding:11px 16px}
 .monitorbar {justify-content:space-between;font-size:.76rem;letter-spacing:.04em;color:#c9d7cd}
+#live-view {cursor:default}
+#live-link {margin-left:auto;color:var(--green)}
 canvas {display:block;width:100%;height:auto;cursor:crosshair;touch-action:manipulation;background:#1d2b24}
 .transport {min-height:56px}
 button,select {font:inherit;border:1px solid #afbeb3;border-radius:6px;background:#fff;color:var(--ink)}

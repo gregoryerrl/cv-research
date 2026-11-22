@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Live pixel lock-follow · CV research</title><link rel="stylesheet" href="/style.css">
+<script defer src="/live.js"></script>
+</head>
+<body>
+<header><a href="/">Recorded trials</a><span>Raspberry Pi camera</span></header>
+<main><h1>Live pixel lock-follow</h1>
+<div class="workspace">
+<section aria-label="Live camera">
+  <div class="monitor">
+    <div class="monitorbar"><span>Pan-tilt camera</span><span>640 × 360</span></div>
+    <canvas id="live-view" width="640" height="360" aria-label="Camera view with central selection crosshair"></canvas>
+    <div class="transport"><button id="connect">Connect camera</button><output id="pose"></output></div>
+  </div>
+  <div class="feedback"><strong id="mode" role="status">Offline</strong><p id="message" aria-live="polite"></p></div>
+</section>
+<aside>
+  <label for="size">Selection size</label>
+  <select id="size"><option value="24">24 × 24 px</option><option value="40" selected>40 × 40 px</option><option value="64">64 × 64 px</option></select>
+  <button id="lock" class="primary" aria-pressed="false" disabled>Lock-follow</button>
+  <div class="steering"><div><h2>Manual steering</h2><p>Hold an arrow to point the crosshair at your object.</p></div>
+  <div class="pad" aria-label="Pan and tilt the camera">
+    <button data-key="ArrowUp" aria-label="Tilt up">↑</button><button data-key="ArrowLeft" aria-label="Pan left">←</button><button data-key="ArrowDown" aria-label="Tilt down">↓</button><button data-key="ArrowRight" aria-label="Pan right">→</button>
+  </div></div>
+</aside></div></main></body></html>
